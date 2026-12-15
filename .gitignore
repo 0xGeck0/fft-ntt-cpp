@@ -1,0 +1,13 @@
+# Documents tiers (droits d'auteurs) et énoncé
+docs/*.pdf
+
+# Fichiers de compilation LaTeX
+*.aux
+*.log
+*.out
+*.toc
+
+# Compilation C++
+build/
+*.o
+a.out

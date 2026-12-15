@@ -1,0 +1,290 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\Zq}{\mathbb{Z}_q}
+\newcommand{\F}{\mathbb{F}}
+\newcommand{\C}{\mathbb{C}}
+\newcommand{\NTT}{\mathrm{NTT}}
+\newcommand{\INTT}{\mathrm{INTT}}
+\newcommand{\brv}{\mathrm{brv}}
+
+\theoremstyle{plain}
+\newtheorem{prop}{Proposition}
+\theoremstyle{definition}
+\newtheorem{defi}{Définition}
+\newtheorem{ex}{Exemple}
+
+\floatname{algorithm}{Algorithme}
+\algrenewcommand\algorithmicrequire{\textbf{Entrée :}}
+\algrenewcommand\algorithmicensure{\textbf{Sortie :}}
+
+\title{\textbf{Projet PO C++ -- Partie 3}\\[0.3em]
+\large La transformée de Fourier dans $\Z/q\Z$ (NTT)\\ et la multiplication dans les anneaux de la cryptographie post-quantique}
+\author{Alexandre Acciari\\ \small Master 2 Math CSM et Crypto, Université de Rennes}
+\date{Décembre 2026}
+
+\begin{document}
+\maketitle
+
+\renewcommand{\contentsname}{Sommaire}
+\tableofcontents
+\bigskip
+
+\section*{Objet de ce document}
+\addcontentsline{toc}{section}{Objet de ce document}
+
+Ce document présente l'application que je propose pour la Partie~3 du projet : la \emph{Number Theoretic
+Transform} (NTT), c'est-à-dire la transformée de Fourier discrète calculée dans $\Z/q\Z$ au lieu de $\C$,
+et son usage pour multiplier des polynômes dans l'anneau
+\[
+R_q=\Zq[x]/(x^n+1),
+\]
+qui est l'anneau de calcul des schémas post-quantiques standardisés par le NIST (ML-KEM/Kyber, FIPS~203 ;
+ML-DSA/Dilithium, FIPS~204 ; FN-DSA/Falcon, FIPS~206 en projet). Dans ces schémas, le produit de deux
+éléments de $R_q$ est l'opération la plus coûteuse, et elle est calculée par NTT.
+
+Cette application est liée à ma formation (cryptographie) et réutilise les Parties~1 et~2 (DFT, FFT de
+Cooley--Tukey, produit de polynômes par convolution) : seul change l'ensemble dans lequel on calcule.
+
+\section{De la DFT à la NTT}
+
+\subsection{Rappel : la DFT est une évaluation}
+
+Avec $W_N=e^{-2i\pi/N}$, la DFT de l'énoncé s'écrit
+$U_k=\sum_{j=0}^{N-1}u_j W_N^{kj}=u(W_N^k)$ où $u(x)=\sum_j u_jx^j$ : c'est l'évaluation du polynôme
+$u$ aux $N$ racines $N$-ièmes de l'unité. Comme $x^N-1=\prod_k(x-W_N^k)$, on obtient le théorème de
+convolution :
+\[
+\mathrm{DFT}\big(a\cdot b \bmod (x^N-1)\big)=\mathrm{DFT}(a)\odot\mathrm{DFT}(b),
+\]
+où $\odot$ est le produit composante par composante. C'est ce qu'utilise la Partie~2 (avec complétion par
+des zéros pour obtenir le vrai produit).
+
+\subsection{Ce dont la DFT a réellement besoin}
+
+Les preuves de l'inversion (relation d'orthogonalité $\sum_{k}\omega^{km}=0$ si $N\nmid m$), du théorème de
+convolution et de la FFT n'utilisent que trois propriétés :
+\begin{enumerate}[nosep]
+\item on calcule dans un corps (ou un anneau commutatif convenable) ;
+\item on dispose d'une racine $N$-ième \emph{primitive} de l'unité $\omega$ : $\omega^N=1$ et $\omega^k\neq1$ pour $0<k<N$ ;
+\item $N$ est inversible.
+\end{enumerate}
+Pollard (1971) propose de prendre le corps fini $\F_q=\Z/q\Z$, $q$ premier : les calculs se font sur des
+entiers modulo $q$, sans erreur d'arrondi.
+
+\begin{prop}
+$\F_q^*$ est cyclique d'ordre $q-1$. Il existe donc une racine $N$-ième primitive de l'unité dans $\F_q$ si et
+seulement si $N\mid q-1$ ; si $g$ engendre $\F_q^*$, on peut prendre $\omega=g^{(q-1)/N}$. Pour $N=2^p$,
+$\omega$ est primitive si et seulement si $\omega^{N/2}=-1$.
+\end{prop}
+
+\begin{defi}[NTT]
+Soit $\omega$ une racine $N$-ième primitive de l'unité dans $\Zq$. Pour $a\in\Zq^N$ :
+\[
+\hat a_k=\sum_{j=0}^{N-1}a_j\,\omega^{kj}\bmod q,\qquad
+a_j=N^{-1}\sum_{k=0}^{N-1}\hat a_k\,\omega^{-kj}\bmod q,
+\]
+où $N^{-1}$ et $\omega^{-1}$ sont des inverses modulaires. C'est la DFT de l'énoncé, avec
+$e^{-2i\pi/N}$ remplacé par $\omega$ ; la FFT de Cooley--Tukey s'applique sans modification.
+\end{defi}
+
+\section{La NTT négacyclique (le cas de la cryptographie)}
+
+En cryptographie, on travaille modulo $x^n+1$ ($n=256$, $512$ ou $1024$) et non modulo $x^n-1$ : pour $n$
+puissance de~2, $x^n+1$ est le $2n$-ième polynôme cyclotomique, et c'est dans ce cadre que sont posés les problèmes Ring-LWE et Module-LWE.
+Le produit dans $R_q$ est une convolution \emph{négacyclique} ($x^n\equiv-1$, le repliement se fait avec un
+signe moins).
+
+Soit $\psi$ une racine $2n$-ième primitive de l'unité (elle existe si et seulement si $2n\mid q-1$). Alors
+$\psi^n=-1$ et les racines de $x^n+1$ sont les puissances impaires de $\psi$ :
+\[
+x^n+1=\prod_{j=0}^{n-1}\big(x-\psi^{2j+1}\big)\quad\text{dans }\Zq[x].
+\]
+On définit la NTT négacyclique comme l'évaluation en ces racines :
+\[
+\hat a_j=a(\psi^{2j+1})=\sum_{i=0}^{n-1}\big(\psi^i a_i\big)\,\omega^{ij},\qquad \omega=\psi^2,
+\]
+c'est-à-dire la NTT cyclique du vecteur « tordu » $(\psi^ia_i)_i$. On a alors
+\[
+a\cdot b\bmod (x^n+1)=\INTT^{\psi}\big(\NTT^{\psi}(a)\odot\NTT^{\psi}(b)\big),
+\]
+pour un coût total $O(n\log n)$ au lieu de $O(n^2)$, sans complétion par des zéros.
+
+\section{Les étapes de l'algorithme}
+
+La version rapide repose sur la factorisation $x^{2m}-\zeta^2=(x^m-\zeta)(x^m+\zeta)$, appliquée
+récursivement à partir de $x^n+1=x^n-\psi^n$. Réduire $a=a_{\text{bas}}+x^m a_{\text{haut}}$ modulo les deux
+facteurs donne $a_{\text{bas}}\pm\zeta\,a_{\text{haut}}$ : c'est le papillon de Cooley--Tukey.
+Les puissances de $\psi$ sont intégrées aux papillons (pas de torsion séparée) et la sortie, en ordre « bit-reversed »,
+n'a pas besoin d'être remise dans l'ordre puisqu'on ne fait ensuite que des produits composante par composante.
+
+\begin{enumerate}[label=\textbf{Étape \arabic*.},leftmargin=*,itemsep=0.3em]
+\setcounter{enumi}{-1}
+\item Paramètres et précalcul. Choisir $q$ premier et $n=2^p$ avec $2n\mid q-1$ ; trouver $\psi$
+(racine $2n$-ième primitive) ; précalculer la table $\zeta_k=\psi^{\brv(k)}$, $k=1,\dots,n-1$, où $\brv$
+renverse les $p$ bits de $k$, ainsi que $n^{-1}\bmod q$.
+\item Transformée directe (papillons de Cooley--Tukey, Algorithme~\ref{alg:ntt}) de $a$ et de $b$.
+\item Produit composante par composante : $\hat c_j=\hat a_j\,\hat b_j\bmod q$ ($n$ multiplications).
+\item Transformée inverse (papillons de Gentleman--Sande, Algorithme~\ref{alg:intt}), puis
+multiplication par $n^{-1}$ : on obtient $c=a\cdot b\bmod(x^n+1)$ dans l'ordre naturel.
+\end{enumerate}
+
+\begin{algorithm}[h]
+\caption{NTT négacyclique rapide (en place, ordre naturel $\to$ bit-reversed)}\label{alg:ntt}
+\begin{algorithmic}[1]
+\Require $a\in\Zq^n$, table $(\zeta_k)$
+\State $k\gets 0$
+\For{$\ell = n/2,\ n/4,\ \dots,\ 1$}
+  \For{$s=0,\ 2\ell,\ 4\ell,\ \dots < n$}
+    \State $k\gets k+1$ ; $\zeta\gets\zeta_k$
+    \For{$j=s$ \textbf{to} $s+\ell-1$}
+      \State $t\gets \zeta\cdot a_{j+\ell}\bmod q$
+      \State $a_{j+\ell}\gets a_j-t\bmod q$ ; \quad $a_j\gets a_j+t\bmod q$ \Comment{papillon CT}
+    \EndFor
+  \EndFor
+\EndFor
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+\caption{NTT négacyclique inverse (bit-reversed $\to$ ordre naturel)}\label{alg:intt}
+\begin{algorithmic}[1]
+\Require $\hat a\in\Zq^n$, table $(\zeta_k)$, $n^{-1}\bmod q$
+\State $k\gets n$
+\For{$\ell = 1,\ 2,\ 4,\ \dots,\ n/2$}
+  \For{$s=n-2\ell,\ n-4\ell,\ \dots \ge 0$}
+    \State $k\gets k-1$ ; $\zeta'\gets\zeta_k^{-1}\bmod q$
+    \For{$j=s$ \textbf{to} $s+\ell-1$}
+      \State $t\gets a_j$ ; \quad $a_j\gets t+a_{j+\ell}\bmod q$
+      \State $a_{j+\ell}\gets \zeta'\,(t-a_{j+\ell})\bmod q$ \Comment{papillon GS}
+    \EndFor
+  \EndFor
+\EndFor
+\State $a_i\gets n^{-1}a_i\bmod q$ pour tout $i$
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Complexité.} Chaque transformée fait $\log_2 n$ niveaux de $n/2$ papillons, soit
+$\frac n2\log_2 n$ multiplications modulaires ; le produit complet coûte donc $O(n\log n)$, contre $n^2$
+pour l'algorithme naïf.
+
+\begin{ex}[jouet, vérifié par calcul]
+$q=7681$, $n=4$. On a $q-1=2^9\cdot3\cdot5$, $g=17$ engendre $\F_q^*$, d'où $\psi=17^{7680/8}=1925$ et
+$\omega=\psi^2=3383$ (on vérifie $\psi^4\equiv-1$). Pour $g(x)=1+2x+3x^2+4x^3$ et
+$h(x)=5+6x+7x^2+8x^3$ :
+\[
+\NTT^{\psi}(g)=(1467,2807,3471,7621),\qquad \NTT^{\psi}(h)=(2489,7489,6478,6607),
+\]
+le produit composante par composante vaut $(2888,6407,2851,2992)$, et la transformée inverse donne
+$(7625,7645,2,60)\equiv(-56,-36,2,60)$, c'est-à-dire
+$g\cdot h\bmod(x^4+1)=-56-36x+2x^2+60x^3$, ce que confirme le calcul direct.
+\end{ex}
+
+\noindent\begin{minipage}{\linewidth}
+\textbf{Paramètres réels.}
+\begin{center}
+\begin{tabular}{lccl}
+\toprule
+Schéma & $n$ & $q$ & NTT \\
+\midrule
+ML-DSA (Dilithium) & 256 & $8380417=2^{23}-2^{13}+1$ & complète ($512\mid q-1$) \\
+FN-DSA (Falcon), vérification & 512, 1024 & $12289=3\cdot2^{12}+1$ & complète \\
+ML-KEM (Kyber) & 256 & $3329=13\cdot2^{8}+1$ & incomplète ($512\nmid q-1$) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}
+
+Pour ML-KEM, il n'existe pas de racine $512$-ième de l'unité : on s'arrête un niveau avant les facteurs
+linéaires, et le produit composante par composante devient $128$ produits de polynômes de degré~1 modulo
+$x^2-\gamma_i$.
+
+\section{Ce que je propose de réaliser}
+
+\subsection*{Socle (prévu)}
+\addcontentsline{toc}{subsection}{Socle (prévu)}
+\begin{enumerate}[nosep]
+\item Une classe \texttt{Zq} (entiers modulo $q$) offrant les mêmes opérateurs que \texttt{Complexe}
+(\texttt{+ - * / += -= *= /= == !=}), l'exponentiation rapide et l'inverse modulaire.
+\item La NTT cyclique et la NTT négacyclique, chacune en version naïve $O(n^2)$ et rapide $O(n\log n)$,
+avec leurs inverses.
+\item Le produit dans $R_q$ : produit naïf (référence) et produit par NTT.
+\item La validation : exemples calculables à la main (comme ci-dessus), tests aléatoires
+« NTT rapide = NTT naïve », « $\INTT\circ\NTT=\mathrm{id}$ », « produit NTT = produit naïf » ;
+vérification numérique de la complexité (courbes de temps pour $n=2^4,\dots,2^{14}$).
+\item Une comparaison avec les Parties~1--2 : produit d'entiers par FFT complexe (avec arrondi) contre
+NTT (exacte), en mesurant l'erreur d'arrondi de la FFT quand la taille ou les coefficients augmentent.
+\end{enumerate}
+
+\subsection*{Extensions possibles (selon le temps)}
+\addcontentsline{toc}{subsection}{Extensions possibles (selon le temps)}
+\begin{itemize}[nosep]
+\item Utiliser les paramètres réels de ML-DSA ($n=256$, $q=8380417$) et de ML-KEM (NTT incomplète,
+$q=3329$).
+\item Réductions modulaires rapides (Montgomery, Barrett) et comparaison des temps d'exécution.
+\item Un petit chiffrement à clé publique de type Ring-LWE dans $R_q$ (version jouet), dont toutes les
+multiplications passent par la NTT.
+\item L'implémentation sûre : temps constant, résistance aux canaux auxiliaires (sécurité matérielle).
+\end{itemize}
+
+\noindent\begin{minipage}{\linewidth}
+\section{Architecture C++ envisagée}
+
+L'architecture suit celle imposée pour les Parties~1 et~2, afin de pouvoir réutiliser le code et de
+comparer les deux transformées.
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Classe & Rôle & Partie \\
+\midrule
+\texttt{Complexe} & nombres complexes & 1 \\
+\texttt{FTVector : std::vector<Complexe>} & DFT, FFT et inverses & 1 \\
+\texttt{Polynome} & produit naïf et par FFT & 2 \\
+\midrule
+\texttt{Zq} & élément de $\Z/q\Z$, même interface que \texttt{Complexe} & 3 \\
+\texttt{NTTParams} & $q$, $n$, $\psi$, $n^{-1}$, table $(\zeta_k)$ ; vérifie $2n\mid q-1$ & 3 \\
+\texttt{NTTVector : std::vector<Zq>} & NTT/INTT cyclique et négacyclique & 3 \\
+\texttt{PolynomeRq} & élément de $R_q$ : \texttt{prodNaif}, \texttt{operator*} par NTT & 3 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}
+
+Comme pour \texttt{FTVector}, les transformées de \texttt{NTTVector} renvoient leur résultat sous la forme
+d'un objet \texttt{NTTVector}, et les fonctions internes (inversion des bits, papillons, précalculs) sont
+privées. Pour le « comportement adapté » demandé dans l'énoncé : si $n$ n'est pas une puissance de~2,
+l'algorithme rapide ne s'applique pas ; si $2n\nmid q-1$, la racine $\psi$ n'existe pas. Dans ces cas, la
+construction des paramètres lève une exception explicite (ou on revient à la transformée naïve si elle
+reste définie).
+
+Les papillons ne dépendent que des opérations d'anneau ($+$, $-$, $\times$). Je compte donc
+discuter dans le rapport la possibilité d'écrire le cœur de la transformée une seule fois, sous forme de
+modèle (\texttt{template}) paramétré par le type de coefficient (\texttt{Complexe} ou \texttt{Zq}) et par la
+table des racines : la même implémentation servirait alors à la FFT et à la NTT.
+
+\section*{Références}
+\addcontentsline{toc}{section}{Références}
+\begin{enumerate}[label={[\arabic*]},leftmargin=2.2em,nosep]
+\item A.~Satriawan, R.~Mareta, H.~Lee. \emph{A Complete Beginner Guide to the Number Theoretic Transform (NTT)}.
+IACR ePrint 2024/585.
+\item J.~M.~Pollard. \emph{The Fast Fourier Transform in a Finite Field}. Mathematics of Computation, 25 (1971).
+\item C.~Gasquet, P.~Witomski. \emph{Analyse de Fourier et applications}, 2e édition, Dunod, 2004, chap.~10.
+\item NIST. FIPS 203 (ML-KEM) et FIPS 204 (ML-DSA), 2024.
+\end{enumerate}
+
+\end{document}
